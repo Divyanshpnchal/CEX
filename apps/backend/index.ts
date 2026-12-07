@@ -7,35 +7,92 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import { authmiddleware } from "./Middleware"
 import redis from "./src/redis";
+import {literal, z}from "zod";
+const QUEUE_KEY = "queue:orders";
 
+
+const orderObjectSchema = z.discriminatedUnion("ordertype", [
+  z.object({
+    ordertype: z.literal("place"),
+    symbol: z.enum(["AXIS", "TATA"]),
+    userId: z.number().int().positive(),
+    quantity: z.number().int().positive(),
+    price: z.number().positive(),
+    side: z.enum(["bids", "asks"]),
+  }),
+
+  z.object({
+    ordertype: z.literal("cancel"),
+    symbol: z.enum(["AXIS", "TATA"]),
+    userId: z.number().int().positive(),
+    orderId: z.number().int().positive(),
+  }),
+]);
+
+
+ 
+type Result = {
+    ok : boolean ,
+    orderId : number ,
+    status : "filled" | "partial" | "open"|"cancelled" ,
+    total : number ,
+    filled : number
+}
+
+type Order = {
+    ordertype: "place" | "cancel" | "withdraw" | "deposit" | "balance";
+    symbol: string | null;
+    userId: number;
+    quantity: number | null;
+    price: number | null;
+    side: "asks" | "bids" | null;
+    orderId: number | null;
+    amount : number | null ;
+};
 
 
 
 //subscriber
 const RESULT_CHANNEL = "result";
 const subscriber = redis.duplicate();
-const pending = new Map<string , (result : unknown) => void>();
+const pending = new Map<string , {resolve : (result : unknown)=>void  , reject : (reason : Error) => void  , timer : ReturnType<typeof setTimeout>}>();
 subscriber.subscribe(RESULT_CHANNEL ,(err)=>{
     if(err){
         console.error("failed to subscribe" , err);
+        return;
     }
     console.log("subscribe successfully");
 })
 
 subscriber.on("message" , (channel , message)=>{
-    const reply = JSON.parse(message);
-    const resolve = pending.get(reply.requestId);
-    if(!resolve)return ;
-    pending.delete(reply.requestId);
-    resolve(reply.result); 
+    try{
+        const reply = JSON.parse(message);
+        const result = pending.get(reply.requestId) ;
+        if(!result)return ;
+        const {resolve , reject , timer } = result;
+        clearTimeout(timer);
+        pending.delete(reply.requestId);
+        resolve(reply.result);         
+    }catch(err){
+        console.error("something went wrong on subscribler on message " , err)
+    }
 })
 
-function sendOrder(order : object){
+function sendOrder(order : Order){
     const requestId = crypto.randomUUID();
-    return new Promise((resolve)=>{
-        pending.set(requestId , resolve);
-        redis.lpush(QUEUE_KEY , JSON.stringify({requestId , ...order}));
-    });
+    return new Promise((resolve ,reject)=>{
+        const timer = setTimeout(()=>{
+            pending.delete(requestId);
+            reject(new Error("Request Time Out"));
+        },5000);
+
+        pending.set(requestId , {resolve , reject , timer});
+        redis.lpush(QUEUE_KEY,JSON.stringify({requestId , ...order})).catch((err)=>{clearTimeout(timer); pending.delete(requestId); reject(err)});
+
+
+
+    })
+
 }
 
 
@@ -49,7 +106,7 @@ const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
 
 const Secret_key: string = process.env.JWT_KEY || "defaultkey";
-const QUEUE_KEY = "queue:orders";
+
 
 app.post("/signup", async (req, res) => {
     const usermail = req.body.usermail;
@@ -126,76 +183,82 @@ app.post("/signin", async (req, res) => {
 });
 
 app.get("/balance" , authmiddleware ,async (req , res)=>{
-    try{
-        const user = req.user;
-        const balance = await prisma.user.findUnique({
-            where : {
-                email : user?.email
-            },
-            select : {
-                balance : {
-                    select : { amount : true}
-                }
-            }
-        })
-        if(!balance){
-            res.status(400).json({message :"something went wrong "});
-            return;
-        }
-        
-        const amount = (balance?.balance?.amount ?? 0 )/100; 
-
-        res.status(201).json({balance :amount})        
-    }
-    catch(err){
-        console.error(err);
-        res.status(500).json({ message: "Internal server error" });        
-    }
-
-})
-
-
-
-app.post("/deposit" , authmiddleware ,async(req , res)=>{
-    const user = req.user ;
-    const amount = req.body.x;
-    console.log("hii reached deposit")
+    const user = req.user;
     if(!user){
         return  res.status(401).json({message : "user not found"});
     }
 
     try{
-        const updated = await prisma.user.update({
-            where:{
-                email : user?.email
-            },
-            data : {
-                balance : {
-                    update : {
-                        amount : {
-                            increment : amount
-                        }
-                    }
-                }
-            },
-            select : {
-                balance : {
-                    select : {
-                        amount : true
-                    }
-                }
-            }
-        })
-
-        res.status(201).json({balance : updated})
-
-
+        const order : Order = { 
+            ordertype: "balance",
+            symbol: null,
+            userId: user.id ,
+            quantity: null, 
+            price: null ,
+            side: null,
+            orderId: null,
+            amount : null ,
+        }    
+        const result  = await sendOrder(order) as Result;
+        if(!result.ok){
+            res.status(401).json("failed to do withdraw");
+            return ;
+        }
+        res.json(result)
     }
     catch(err){
         console.error(err);
-        res.status(500).json({ message: "Internal server error" }); 
+        res.status(500).json({ message: "failed to get balance" });        
     }
 
+})
+
+const depositcheck = z.object({
+    ordertype : z.literal("deposit"),
+    amount : z.number().int().positive().max(1000000)
+})
+const withdrawcheck = z.object({
+    ordertype : z.literal("withdraw"),
+    amount : z.number().int().positive().max(1000000)
+})
+
+app.post("/deposit" , authmiddleware ,async(req , res)=>{
+    const user = req.user ;
+
+    if(!user){
+        return  res.status(401).json({message : "user not found"});
+    }
+
+    try{
+        if(!depositcheck.safeParse({ordertype : req.body.ordertype , amount : req.body.amount}).success ){
+            res.status(500).json({message : "invalid input"});
+            return;
+        }
+        
+
+        const order : Order = { 
+            ordertype: req.body.ordertype,
+            symbol: null,
+            userId: user.id ,
+            quantity: null, 
+            price: null ,
+            side: null,
+            orderId: null,
+            amount : req.body.amount
+        }
+
+        const result = await sendOrder(order) as Result;
+        if(!result.ok){
+            res.status(401).json("failed to do deposit");
+            return ;
+        }
+        res.json(result)
+
+
+    }catch(err){
+        console.error(err);
+        res.status(500).json({message : "failed to deposit"});
+    } 
 
 
 })
@@ -203,40 +266,41 @@ app.post("/deposit" , authmiddleware ,async(req , res)=>{
 
 app.post("/withdraw" , authmiddleware ,async (req , res)=>{
     const user = req.user ;
-    const amount = req.body.x;
-    console.log("hii reached withdraw")
+
     if(!user){
         return  res.status(401).json({message : "user not found"});
     }
-    try {
-        const updated = await prisma.user.update({
-            where : {
-                email : user?.email
-            },
-            data : {
-                balance : {
-                    update : {
-                        amount : { decrement : amount}
-                    }
-                }
-            },
-            
-            select : {
-                balance : {
-                    select : {amount : true}
-                }
-            }
 
-        })
+    try{
+        if(!withdrawcheck.safeParse({ordertype : req.body.ordertype , amount : req.body.amount}).success ){
+            res.status(500).json({message : "invalid input"});
+            return;
+        }
+        
 
-        res.status(201).json({balance : updated})
+        const order = { 
+            ordertype: req.body.ordertype,
+            symbol: null,
+            userId: user.id ,
+            quantity: null, 
+            price: null ,
+            side: null,
+            orderId: null,
+            amount : req.body.amount
+        }
+
+        const result = await sendOrder(order) as Result;
+        if(!result.ok){
+            res.status(401).json("failed to do withdraw");
+            return ;
+        }
+        res.json(result)
 
 
     }catch(err){
         console.error(err);
-        res.status(500).json({ message: "Internal server error" }); 
-    }
-    
+        res.status(500).json({message : "failed to withdraw"});
+    } 
 
 
 })
@@ -258,19 +322,32 @@ app.get("/stock" , authmiddleware , async (req ,res)=>{
 
 
 
-app.post("/placeorder" , async (req , res)=>{
+app.post("/placeorder" , authmiddleware , async (req , res)=>{
+    const user = req.user;
+    if(!user){
+        return  res.status(401).json({message : "user not found"});
+    }
     try{
         const order = {
             ordertype : req.body.ordertype,
             symbol : req.body.symbol,
-            userId : req.body.userId,
+            userId : user.id,
             quantity : req.body.quantity ?? null,
             price : req.body.price ?? null,
             side : req.body.side ?? null ,
-            orderId : req.body.orderId ?? null
+            orderId : req.body.orderId ?? null,
+            amount : null
+        }
+        if(!orderObjectSchema.safeParse(order).success){
+            res.status(400).json({message : "Invalid Inputs"})
+            return ;
         }
 
-        const result = await sendOrder(order);
+        const result  = await sendOrder(order) as Result;
+        if (!result.ok) {
+            return res.status(400).json(result);
+        }
+
         res.json(result);
         
         

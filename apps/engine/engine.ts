@@ -9,7 +9,7 @@ const inputSchema = z.object({
     symbol :  z.enum(["AXIS" , "TATA"  ]),
     userId : z.number().int().positive(),
     quantity : z.number().int().positive().max(100000),
-    price : z.number().int().positive().max(1000000),
+    price : z.number().int().positive().max(100000000),
     side : z.enum(["asks" , "bids"])
 })
 
@@ -360,8 +360,16 @@ export function matchAskOrder(symbol:string , quantity: number , price : number 
 
 }
 
+type result = {
+    ok : boolean ,
+    orderId : number ,
+    status : "filled" | "partial" | "open"|"cancelled" ,
+    total : number ,
+    filled : number
+}
 
-export function placeOrder(symbol:string , userId:number , quantity:number , price:number , side:"asks"|"bids"): { ok: true;  orderId: number; status: "filled" | "partial" | "open"|"cancelled"; total: number; filled: number }|{ ok: false; reason: string }{
+
+export function placeOrder(symbol:string , userId:number , quantity:number , price:number , side:"asks"|"bids"):CancelResult | result {
     if(!inputSchema.safeParse({symbol : symbol , userId : userId , quantity : quantity ,price : price , side : side }).success)return {
         ok : false ,
         reason : "invalid input"
@@ -446,3 +454,36 @@ export function cancelOrder(symbol: string, userId: number, orderId: number): Ca
     return { ok: true, orderId, cancelledQty: remaining };
 }
 
+
+export function deposit(userId : number , amount : number):CancelResult | {ok : boolean , balance : number }{
+    const user = getOrCreateUser(userId);
+    user.totalBalance += amount ;
+
+    return {ok : true , balance : user.totalBalance};
+
+
+}
+
+export function withdraw(userId : number , amount : number):CancelResult | {ok : boolean , balance : number }{
+    const user = getOrCreateUser(userId);
+    if(user.totalBalance < amount){
+        return {ok : false , reason : "not enough balance"};
+    }
+    user.totalBalance -= amount;
+    return {ok : true , balance : user.totalBalance};
+}
+
+export function getOrCreateUser(userId: number) {
+    let user = balance[userId];
+    if (!user) {
+        user = { totalBalance: 0, lockedBalance: 0, stocks: {} };
+        balance[userId] = user; 
+    }
+    return user;
+}
+
+export function getbalance(userId : number):{ok : boolean , balance : number}{
+    const user = getOrCreateUser(userId);
+    const balance = user.totalBalance;
+    return {ok : true , balance : balance};
+}

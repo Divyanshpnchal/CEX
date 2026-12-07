@@ -1,5 +1,5 @@
 import redis from "./src/redis";
-import { placeOrder, cancelOrder } from "./engine";
+import { placeOrder, cancelOrder, deposit, withdraw, getbalance } from "./engine";
 
 const publisher = redis.duplicate(); 
 const QUEUE_KEY = "queue:orders";
@@ -7,14 +7,18 @@ const RESULT_CHANNEL = "result";
 
 type Order = {
     requestId: string;
-    ordertype: "place" | "cancel";
-    symbol: string;
+    ordertype: "place" | "cancel" | "withdraw" | "deposit" | "balance";
+    symbol: string | null;
     userId: number;
     quantity: number | null;
     price: number | null;
     side: "asks" | "bids" | null;
     orderId: number | null;
+    amount : number | null ;
 };
+
+
+
 
 type Fail = { ok: false; reason: string };
 
@@ -26,7 +30,7 @@ async function reply(requestId: string, result: unknown) {
 
 function handle(order: Order): unknown {
     if (order.ordertype === "place") {
-        if (order.quantity != null && order.price != null && order.side != null) {
+        if (order.quantity != null && order.price != null && order.side != null && order.symbol) {
             return placeOrder(order.symbol, order.userId, order.quantity, order.price, order.side);
         }
         return { ok: false, reason: "invalid input" } as Fail;
@@ -34,12 +38,32 @@ function handle(order: Order): unknown {
 
     }
     if (order.ordertype === "cancel") {
-        if(order.orderId != null){
+        if(order.orderId != null && order.symbol ){
         return cancelOrder(order.symbol, order.userId, order.orderId);
         }
         return { ok: false, reason: "invalid input" } as Fail;
 
     }
+    if(order.ordertype === "deposit"){
+        if(order.userId && order.amount  ){
+            return deposit(order.userId , order.amount);
+        } 
+        return { ok: false, reason: "invalid input" } as Fail;
+    }
+    if(order.ordertype === "balance"){
+        if(order.userId){
+            return getbalance(order.userId);
+        }
+        return { ok: false, reason: "invalid input" } as Fail;
+    }
+    if(order.ordertype === "withdraw"){
+        if(order.userId && order.amount){
+            return withdraw(order.userId , order.amount);
+        }
+        return { ok: false, reason: "invalid input" } as Fail;
+    }
+
+
     return { ok: false, reason: "unknown type" } as Fail;
 }
 
@@ -53,6 +77,7 @@ async function main() {
             if (!popped) continue;
 
             const [, data] = popped;
+            // console.log("raw data from redis" , data)
             const order: Order = JSON.parse(data);
             requestId = order.requestId;
 
