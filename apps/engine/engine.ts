@@ -19,6 +19,17 @@ const cancelinputSchema = z.object({
     orderId : z.number().int().positive()
 })
 
+const depositcheck = z.object({
+    userId : z.number().int().positive(),
+    amount : z.number().int().positive().max(1000000)
+})
+const withdrawcheck = z.object({
+    userId : z.number().int().positive(),
+    amount : z.number().int().positive().max(1000000)
+})
+
+
+
 type balanceobject = Record< number ,{totalBalance : number , lockedBalance : number , stocks : Record<string , {total : number , locked : number}> }>
 
 
@@ -456,6 +467,12 @@ export function cancelOrder(symbol: string, userId: number, orderId: number): Ca
 
 
 export function deposit(userId : number , amount : number):CancelResult | {ok : boolean , balance : number }{
+    if(!depositcheck.safeParse({userId , amount}).success){
+        return {
+            ok : false ,
+            reason : "engine : inputs are invalid"
+        }
+    }
     const user = getOrCreateUser(userId);
     user.totalBalance += amount ;
 
@@ -464,12 +481,28 @@ export function deposit(userId : number , amount : number):CancelResult | {ok : 
 
 }
 
+
+
 export function withdraw(userId : number , amount : number):CancelResult | {ok : boolean , balance : number }{
+    if(!withdrawcheck.safeParse({userId , amount}).success){
+        return {
+            ok : false ,
+            reason : "engine : inputs are invalid"
+        }
+    }    
+
     const user = getOrCreateUser(userId);
     if(user.totalBalance < amount){
         return {ok : false , reason : "not enough balance"};
     }
-    user.totalBalance -= amount;
+    const available = user.totalBalance - user.lockedBalance; 
+    if(available < amount){
+        return {
+            ok : false ,
+            reason : "not enough balance"
+        }
+    }
+    user.totalBalance -= amount ;
     return {ok : true , balance : user.totalBalance};
 }
 
