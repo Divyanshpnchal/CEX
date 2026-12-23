@@ -1,8 +1,8 @@
-import {z}from "zod";
+import { z}from "zod";
 //symbol:string , userId:number , quantity:number , price:number , side:"asks"|"bids"
 
 
-
+const symbols = new Set<string>();
 
 
 const inputSchema = z.object({
@@ -28,6 +28,11 @@ const withdrawcheck = z.object({
     amount : z.number().int().positive().max(1000000)
 })
 
+const addStockSchema = z.object({
+    userId: z.number().int().positive(),
+    symbol: z.enum(["AXIS", "TATA"]),
+    quantity: z.number().int().positive().max(100000),
+});
 
 
 type balanceobject = Record< number ,{totalBalance : number , lockedBalance : number , stocks : Record<string , {total : number , locked : number}> }>
@@ -35,16 +40,7 @@ type balanceobject = Record< number ,{totalBalance : number , lockedBalance : nu
 
 
 export const balance : balanceobject = {
-    1 : {
-        totalBalance : 30000 ,
-        lockedBalance : 10000,
-        stocks : {
-            AXIS : {
-                total : 10 ,
-                locked : 5 
-            }  
-        }
-    }
+
 }
 
 let nextorderId = 1 ;
@@ -73,6 +69,54 @@ export const orderbook : book = {
 
         }
     }
+}
+
+type Trade = {
+    tradeId: number,
+    symbol: string,
+    price: number,
+    quantity: number,
+    buyerId: number,
+    sellerId: number,
+    buyOrderId: number,
+    sellOrderId: number,
+    createdAt: Date ,
+}
+
+type Trades = Record<string , Trade[]>
+
+const trades : Trades = {
+
+}
+
+let nextTradeId = 1 ;
+const MAX_TRADES = 1000;
+export function recordTrade(symbol : string , price : number , quantity : number , buyerId : number , sellerId : number , buyOrderId : number , sellOrderId : number){
+
+    if(!trades[symbol]){
+        trades[symbol]  = []
+    }
+
+    const toadd : Trade = {
+        tradeId: nextTradeId,
+        symbol: symbol,
+        price: price,
+        quantity: quantity,
+        buyerId: buyerId,
+        sellerId: sellerId,
+        buyOrderId: buyOrderId,
+        sellOrderId: sellOrderId,
+        createdAt: new Date(),
+    }
+    trades[symbol].push(toadd);
+    nextTradeId++;
+    if(trades[symbol].length > MAX_TRADES){
+        trades[symbol].shift();
+    }
+}
+
+export function initSymbols(){
+    
 }
 
 
@@ -207,7 +251,7 @@ export function matchBuyOrder(symbol : string , quantity : number , price : numb
             delete orderbook[symbol].asks[bestask]
             
         }
-
+        recordTrade(symbol , bestask , trade , userId , seller.userId , seller.orderId , orderId);
         //update best ask
         bestask = getBestPrice(symbol)?.bestAsks;
     }
@@ -318,9 +362,12 @@ export function matchAskOrder(symbol:string , quantity: number , price : number 
             delete orderbook[symbol].bids[bestBids]
         }
 
-
+        recordTrade(symbol, bestBids, trade, buyer.userId, userId, buyer.orderId, orderId);
         //reset bestbids 
         bestBids = getBestPrice(symbol)?.bestBids ;
+        
+        
+
 
 
     }
@@ -519,4 +566,97 @@ export function getbalance(userId : number):{ok : boolean , balance : number}{
     const user = getOrCreateUser(userId);
     const balance = user.totalBalance;
     return {ok : true , balance : balance};
+}
+
+
+
+export function addStock(userID : number ,symbol : string , quantity : number ):{ok : boolean , total : number }|{ok : boolean , reason: string}{
+    const user = getOrCreateUser(userID);
+    if(!addStockSchema.safeParse({userID , symbol , quantity})){
+        return {ok : false , reason : "invalid inputs"}
+    }
+    if(!user.stocks[symbol]){
+        user.stocks[symbol] = {total : 0 , locked : 0};
+    } 
+
+    user.stocks[symbol].total += quantity;
+    return { ok : true , total : user.stocks[symbol].total}
+
+}
+
+type Depth = {
+    ok: boolean,
+    symbol: string,
+    asks: [number, number][],
+    bids: [number, number][],
+}
+
+export function depth(symbol: string): Depth {
+    const stock = orderbook[symbol];
+    if (!stock) {
+        return { ok: true, symbol, asks: [], bids: [] };
+    }
+
+    const asks: [number, number][] = [];
+    const bids: [number, number][] = [];
+
+    for (const [pricekey, level] of Object.entries(stock.asks)) {
+        if (level.totalQty <= 0) continue; 
+        asks.push([Number(pricekey), level.totalQty]);
+    }
+    for (const [pricekey, level] of Object.entries(stock.bids)) {
+        if (level.totalQty <= 0) continue; 
+        bids.push([Number(pricekey), level.totalQty]);
+    }
+
+    asks.sort((a, b) => a[0] - b[0]);
+    bids.sort((a, b) => b[0] - a[0]); 
+
+    return { ok: true, symbol, asks, bids };
+}
+
+
+export function publicRecentTrades(symbol: string, limit: number) {
+    if (!Number.isInteger(limit) || limit < 1) {
+        return { ok: false, reason: "invalid limit" };
+    }
+
+    const list = trades[symbol];
+    if (!list) return { ok: true, symbol, trades: [] };
+
+    const result = list
+        .slice(-limit)   
+        .reverse()       
+        .map((x) => ({
+            tradeId: x.tradeId,
+            price: x.price,
+            quantity: x.quantity,
+            createdAt: x.createdAt,
+        }));
+
+    return { ok: true, symbol, trades: result };
+}
+
+
+export function personalTradeHistory(userId: number, symbol: string, limit: number) {
+    if (!Number.isInteger(limit) || limit < 1) {
+        return { ok: false, reason: "invalid limit" };
+    }
+
+    const list = trades[symbol];
+    if (!list) return { ok: true, symbol, trades: [] };
+
+    const result = list
+        .filter((x) => x.buyerId === userId || x.sellerId === userId)
+        .slice(-limit)
+        .reverse()
+        .map((x) => ({
+            tradeId: x.tradeId,
+            price: x.price,
+            quantity: x.quantity,
+            createdAt: x.createdAt,
+            side: x.buyerId === userId ? "BUY" : "SELL",
+        }));
+
+    return { ok: true, symbol, trades: result };
 }

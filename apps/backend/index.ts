@@ -7,7 +7,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import { authmiddleware } from "./Middleware"
 import redis from "./src/redis";
-import {literal, z}from "zod";
+import {boolean, literal, string, z}from "zod";
 const QUEUE_KEY = "queue:orders";
 
 
@@ -17,7 +17,7 @@ const orderObjectSchema = z.discriminatedUnion("ordertype", [
     symbol: z.enum(["AXIS", "TATA"]),
     userId: z.number().int().positive(),
     quantity: z.number().int().positive(),
-    price: z.number().positive(),
+    price: z.number().positive().int().max(100000),
     side: z.enum(["bids", "asks"]),
   }),
 
@@ -29,6 +29,7 @@ const orderObjectSchema = z.discriminatedUnion("ordertype", [
   }),
 ]);
 
+const symbolCheck = z.enum(["AXIS", "TATA"]);
 
  
 type Result = {
@@ -39,10 +40,12 @@ type Result = {
     filled : number
 }
 
+type d_w_Result = | {ok : true , result : string} | {ok : false , reason : string};
+
 type Order = {
-    ordertype: "place" | "cancel" | "withdraw" | "deposit" | "balance";
+    ordertype: "place" | "cancel" | "withdraw" | "deposit" | "balance" | "addstock" | "depth";
     symbol: string | null;
-    userId: number;
+    userId: number | null;
     quantity: number | null;
     price: number | null;
     side: "asks" | "bids" | null;
@@ -199,12 +202,12 @@ app.get("/balance" , authmiddleware ,async (req , res)=>{
             orderId: null,
             amount : null ,
         }    
-        const result  = await sendOrder(order) as Result;
+        const result  = await sendOrder(order) as d_w_Result;
         if(!result.ok){
-            res.status(401).json("failed to do withdraw");
+            res.status(401).json({message : result.reason});
             return ;
         }
-        res.json(result)
+        res.json(result.result)
     }
     catch(err){
         console.error(err);
@@ -231,13 +234,13 @@ app.post("/deposit" , authmiddleware ,async(req , res)=>{
 
     try{
         if(!depositcheck.safeParse({ordertype : req.body.ordertype , amount : req.body.amount}).success ){
-            res.status(500).json({message : "invalid input"});
+            res.status(400).json({message : "invalid input"});
             return;
         }
         
 
         const order : Order = { 
-            ordertype: req.body.ordertype,
+            ordertype: "deposit",
             symbol: null,
             userId: user.id ,
             quantity: null, 
@@ -247,12 +250,12 @@ app.post("/deposit" , authmiddleware ,async(req , res)=>{
             amount : req.body.amount
         }
 
-        const result = await sendOrder(order) as Result;
+        const result = await sendOrder(order) as d_w_Result;
         if(!result.ok){
-            res.status(401).json("failed to do deposit");
+            res.status(400).json({message : result.reason});
             return ;
         }
-        res.json(result)
+        res.json(result.result)
 
 
     }catch(err){
@@ -278,8 +281,8 @@ app.post("/withdraw" , authmiddleware ,async (req , res)=>{
         }
         
 
-        const order = { 
-            ordertype: req.body.ordertype,
+        const order : Order = { 
+            ordertype: "withdraw",
             symbol: null,
             userId: user.id ,
             quantity: null, 
@@ -289,12 +292,12 @@ app.post("/withdraw" , authmiddleware ,async (req , res)=>{
             amount : req.body.amount
         }
 
-        const result = await sendOrder(order) as Result;
+        const result = await sendOrder(order) as d_w_Result;
         if(!result.ok){
-            res.status(401).json("failed to do withdraw");
+            res.status(401).json({message : result.reason});
             return ;
         }
-        res.json(result)
+        res.json(result.result)
 
 
     }catch(err){
@@ -362,6 +365,69 @@ app.post("/placeorder" , authmiddleware , async (req , res)=>{
 })
 
 
+app.post("/addStock" , async(req , res)=>{
+    const user = req.user ;
+    if(!user){
+        return  res.status(401).json({message : "user not found"});
+    }
+
+    try{
+        const order :Order = {
+            ordertype : "addstock",
+            symbol : req.body.symbol,
+            userId : user.id,
+            quantity : req.body.quantity ?? null,
+            price : req.body.price ?? null,
+            side : req.body.side ?? null ,
+            orderId : req.body.orderId ?? null,
+            amount : req.body.amount ?? null            
+        }
+
+        const result = await sendOrder(order) as Result ;
+        if (!result.ok) {
+            return res.status(400).json(result);
+        }
+
+        res.json(result);
+        
+    }catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "failed to add stock" });
+    }
+
+
+})
+
+
+app.get("/depth" , async(req , res)=>{
+     const parsed = symbolCheck.safeParse(req.query.symbol);
+    if(!parsed.success){
+        return res.status(400).json({ message: "Invalid symbol" });
+    }
+  
+    try{
+        const order :Order = {
+            ordertype : "depth",
+            symbol : parsed.data,
+            userId : null,
+            quantity :  null,
+            price :  null,
+            side :  null ,
+            orderId :  null,
+            amount : null            
+        } 
+        const result = await sendOrder(order) as Result ;
+        if (!result.ok) {
+            return res.status(400).json(result);
+        }
+
+        res.json(result);
+        
+    }catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "failed to get depth" });
+    }
+})
 
 
 app.listen(3002, () => { console.log("the backend sever has started at port 3002") });

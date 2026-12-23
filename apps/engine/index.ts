@@ -1,5 +1,6 @@
 import redis from "./src/redis";
-import { placeOrder, cancelOrder, deposit, withdraw, getbalance } from "./engine";
+import { placeOrder, cancelOrder, deposit, withdraw, getbalance ,addStock, depth} from "./engine";
+import { symbol } from "zod";
 
 const publisher = redis.duplicate(); 
 const QUEUE_KEY = "queue:orders";
@@ -7,7 +8,7 @@ const RESULT_CHANNEL = "result";
 
 type Order = {
     requestId: string;
-    ordertype: "place" | "cancel" | "withdraw" | "deposit" | "balance";
+    ordertype: "place" | "cancel" | "withdraw" | "deposit" | "balance" | "addstock" | "depth";
     symbol: string | null;
     userId: number;
     quantity: number | null;
@@ -62,7 +63,18 @@ function handle(order: Order): unknown {
         }
         return { ok: false, reason: "invalid input" } as Fail;
     }
-
+    if(order.ordertype === "addstock"){
+        if(order.userId && order.symbol && order.quantity != null){
+            return addStock(order.userId , order.symbol , order.quantity);
+        }
+        return { ok: false, reason: "invalid input" } as Fail;    
+    }
+    if(order.ordertype === "depth"){
+        if(order.symbol){
+            return depth(order.symbol);
+        }
+        return { ok: false, reason: "invalid input" } as Fail;    
+    }
 
     return { ok: false, reason: "unknown type" } as Fail;
 }
