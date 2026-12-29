@@ -1,25 +1,43 @@
 import redis from "./src/redis";
-import { placeOrder, cancelOrder, deposit, withdraw, getbalance ,addStock, depth} from "./engine";
-import { symbol } from "zod";
+import {
+    placeOrder,
+    cancelOrder,
+    deposit,
+    withdraw,
+    getbalance,
+    addStock,
+    depth,
+    publicRecentTrades,
+    personalTradeHistory,
+    getOpenOrders,
+} from "./engine";
 
-const publisher = redis.duplicate(); 
+const publisher = redis.duplicate();
 const QUEUE_KEY = "queue:orders";
 const RESULT_CHANNEL = "result";
 
 type Order = {
     requestId: string;
-    ordertype: "place" | "cancel" | "withdraw" | "deposit" | "balance" | "addstock" | "depth";
+    ordertype:
+        | "place"
+        | "cancel"
+        | "withdraw"
+        | "deposit"
+        | "balance"
+        | "addstock"
+        | "depth"
+        | "trades"
+        | "mytrades"
+        | "openorders";
     symbol: string | null;
-    userId: number;
+    userId: number | null;
     quantity: number | null;
     price: number | null;
     side: "asks" | "bids" | null;
     orderId: number | null;
-    amount : number | null ;
+    amount: number | null;
+    limit: number | null;
 };
-
-
-
 
 type Fail = { ok: false; reason: string };
 
@@ -30,56 +48,77 @@ async function reply(requestId: string, result: unknown) {
 }
 
 function handle(order: Order): unknown {
-    if (order.ordertype === "place") {
-        if (order.quantity != null && order.price != null && order.side != null && order.symbol) {
-            return placeOrder(order.symbol, order.userId, order.quantity, order.price, order.side);
-        }
-        return { ok: false, reason: "invalid input" } as Fail;
+    const bad: Fail = { ok: false, reason: "invalid input" };
+    const { userId, symbol, quantity, price, side, orderId, amount, limit } = order;
 
+    switch (order.ordertype) {
+        case "place":
+            if (userId != null && symbol && quantity != null && price != null && side != null) {
+                return placeOrder(symbol, userId, quantity, price, side);
+            }
+            return bad;
 
-    }
-    if (order.ordertype === "cancel") {
-        if(order.orderId != null && order.symbol ){
-        return cancelOrder(order.symbol, order.userId, order.orderId);
-        }
-        return { ok: false, reason: "invalid input" } as Fail;
+        case "cancel":
+            if (userId != null && symbol && orderId != null) {
+                return cancelOrder(symbol, userId, orderId);
+            }
+            return bad;
 
-    }
-    if(order.ordertype === "deposit"){
-        if(order.userId && order.amount  ){
-            return deposit(order.userId , order.amount);
-        } 
-        return { ok: false, reason: "invalid input" } as Fail;
-    }
-    if(order.ordertype === "balance"){
-        if(order.userId){
-            return getbalance(order.userId);
-        }
-        return { ok: false, reason: "invalid input" } as Fail;
-    }
-    if(order.ordertype === "withdraw"){
-        if(order.userId && order.amount){
-            return withdraw(order.userId , order.amount);
-        }
-        return { ok: false, reason: "invalid input" } as Fail;
-    }
-    if(order.ordertype === "addstock"){
-        if(order.userId && order.symbol && order.quantity != null){
-            return addStock(order.userId , order.symbol , order.quantity);
-        }
-        return { ok: false, reason: "invalid input" } as Fail;    
-    }
-    if(order.ordertype === "depth"){
-        if(order.symbol){
-            return depth(order.symbol);
-        }
-        return { ok: false, reason: "invalid input" } as Fail;    
-    }
+        case "deposit":
+            if (userId != null && amount != null) {
+                return deposit(userId, amount);
+            }
+            return bad;
 
-    return { ok: false, reason: "unknown type" } as Fail;
+        case "withdraw":
+            if (userId != null && amount != null) {
+                return withdraw(userId, amount);
+            }
+            return bad;
+
+        case "balance":
+            if (userId != null) {
+                return getbalance(userId);
+            }
+            return bad;
+
+        case "addstock":
+            if (userId != null && symbol && quantity != null) {
+                return addStock(userId, symbol, quantity);
+            }
+            return bad;
+
+        case "depth":
+            if (symbol) {
+                return depth(symbol);
+            }
+            return bad;
+
+        case "trades": // public: no user needed
+            if (symbol && limit != null) {
+                return publicRecentTrades(symbol, limit);
+            }
+            return bad;
+
+        case "mytrades":
+            if (userId != null && symbol && limit != null) {
+                return personalTradeHistory(userId, symbol, limit);
+            }
+            return bad;
+
+        case "openorders":
+            if (userId != null && symbol) {
+                return getOpenOrders(userId, symbol);
+            }
+            return bad;
+
+        default:
+            return { ok: false, reason: "unknown type" } as Fail;
+    }
 }
 
 async function main() {
+    // Week 2: load symbols from the database here, BEFORE the loop starts
     console.log("engine started, waiting for orders...");
 
     while (true) {
@@ -89,7 +128,6 @@ async function main() {
             if (!popped) continue;
 
             const [, data] = popped;
-            // console.log("raw data from redis" , data)
             const order: Order = JSON.parse(data);
             requestId = order.requestId;
 
@@ -104,7 +142,7 @@ async function main() {
                     console.error("failed to send error reply", e);
                 }
             }
-            await sleep(1000); 
+            await sleep(1000);
         }
     }
 }
